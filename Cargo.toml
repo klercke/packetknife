@@ -1,0 +1,39 @@
+[package]
+name = "packetknife"
+version = "0.0.0"
+description = "A pocketknife for network engineers"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "pkt"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["color", "derive"] }
+
+[workspace]
+members = ["crates/core"]
+default-members = [".", "crates/core"]
+
+[workspace.package]
+authors = ["Konnor Klercke <konnor@klercke.com>"]
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+repository = "https://github.com/klercke/packetknife"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+enum_glob_use = "deny"
+unwrap_used = "warn"
+
+[lints]
+workspace = true
