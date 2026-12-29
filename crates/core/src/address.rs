@@ -74,7 +74,7 @@ impl Ipv6Input {
     }
 }
 
-// TODO(#3): Zones should not be used on global or loopback addresses (RFC 4007 section 11.1).
+// TODO(#4): Zones should not be used on global or loopback addresses (RFC 4007 section 11.1).
 // Flag them once scope is known.
 impl FromStr for Ipv6Input {
     type Err = Ipv6ParseError;
