@@ -49,8 +49,11 @@ impl error::Error for Ipv6ParseError {}
 /// Represents an IPv6 address, optionally in a given subnet or interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ipv6Input {
+    /// The base address.
     address: Ipv6Addr,
+    /// The optional zone for which the address is valid.
     zone: Option<String>,
+    /// The length of the prefix portion of the address.
     prefix_len: Option<u8>,
 }
 
@@ -72,10 +75,23 @@ impl Ipv6Input {
     pub fn zone(&self) -> Option<&str> {
         self.zone.as_deref()
     }
+
+    /// Returns the RFC 5952-compliant fully-compressed form of `self`.
+    #[must_use]
+    pub fn compressed(&self) -> String {
+        self.address.to_string()
+    }
+
+    /// Returns the fully-expanded form of `self`.
+    #[must_use]
+    pub fn expanded(&self) -> String {
+        self.address
+            .segments()
+            .map(|segment| format!("{segment:04x}"))
+            .join(":")
+    }
 }
 
-// TODO(#4): Zones should not be used on global or loopback addresses (RFC 4007 section 11.1).
-// Flag them once scope is known.
 impl FromStr for Ipv6Input {
     type Err = Ipv6ParseError;
 
@@ -228,6 +244,47 @@ mod tests {
 
         for (input, expected) in cases {
             assert_eq!(input.parse::<Ipv6Input>(), Err(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn formats_compressed_and_expanded() {
+        let cases = [
+            (
+                "2001:db8::1",
+                "2001:db8::1",
+                "2001:0db8:0000:0000:0000:0000:0000:0001",
+            ),
+            // The longest run of zeros is compressed, wherever the input put its `::`.
+            (
+                "2001:db8::1:0:0:0:1",
+                "2001:db8:0:1::1",
+                "2001:0db8:0000:0001:0000:0000:0000:0001",
+            ),
+            ("::", "::", "0000:0000:0000:0000:0000:0000:0000:0000"),
+            (
+                "2001:DB8::ABCD",
+                "2001:db8::abcd",
+                "2001:0db8:0000:0000:0000:0000:0000:abcd",
+            ),
+            // The zone and prefix length are not part of either form.
+            (
+                "fe80::1%eth0/64",
+                "fe80::1",
+                "fe80:0000:0000:0000:0000:0000:0000:0001",
+            ),
+            // IPv4-mapped addresses keep their dotted form when compressed.
+            (
+                "::ffff:1.2.3.4",
+                "::ffff:1.2.3.4",
+                "0000:0000:0000:0000:0000:ffff:0102:0304",
+            ),
+        ];
+
+        for (input, compressed, expanded) in cases {
+            let parsed: Ipv6Input = input.parse().unwrap();
+            assert_eq!(parsed.compressed(), compressed, "{input}");
+            assert_eq!(parsed.expanded(), expanded, "{input}");
         }
     }
 }
