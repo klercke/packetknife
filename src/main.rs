@@ -1,10 +1,10 @@
 //! The main CLI interface for packetknife.
 
-use std::process::ExitCode;
+use std::{error::Error, process::ExitCode};
 
 use anstyle::{AnsiColor, Style};
 use clap::{Parser, Subcommand};
-use packetknife_core::{Ipv6Input, Ipv6Output, Ipv6ParseError};
+use packetknife_core::{Ipv6Input, Ipv6Output, Ipv6ParseError, parse_prefix_len};
 
 mod render;
 
@@ -26,6 +26,10 @@ enum Commands {
     Ip {
         /// The address to decode, as `<addr>[%zone][/len]`.
         address: String,
+
+        /// The length of the prefix that is shared by the whole site, to show the subnet ID.
+        #[arg(long, value_name = "LEN", value_parser = parse_site_prefix)]
+        site_prefix: Option<u8>,
     },
 }
 
@@ -33,7 +37,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let result = match cli.command {
-        Commands::Ip { address } => ip(&address),
+        Commands::Ip {
+            address,
+            site_prefix,
+        } => ip(&address, site_prefix),
     };
 
     match result {
@@ -45,9 +52,17 @@ fn main() -> ExitCode {
     }
 }
 
+/// Parses a site prefix length, with or without its `/`.
+fn parse_site_prefix(s: &str) -> Result<u8, Ipv6ParseError> {
+    parse_prefix_len(s.strip_prefix('/').unwrap_or(s))
+}
+
 /// Decodes `address` and prints what is known about it.
-fn ip(address: &str) -> Result<(), Ipv6ParseError> {
-    let input: Ipv6Input = address.parse()?;
+fn ip(address: &str, site_prefix: Option<u8>) -> Result<(), Box<dyn Error>> {
+    let mut input: Ipv6Input = address.parse()?;
+    if let Some(site_prefix) = site_prefix {
+        input = input.with_site_prefix(site_prefix)?;
+    }
     let output = Ipv6Output::from(&input);
 
     if output.unexpected_zone() {

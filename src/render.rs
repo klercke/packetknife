@@ -1,9 +1,13 @@
 //! Renderers that turn decoded data into text.
 
-use anstyle::{AnsiColor, Style};
 use std::fmt;
 
+use anstyle::{AnsiColor, Style};
 use packetknife_core::{GlobalReachability, Ipv6Block, Ipv6Output, Scope};
+
+mod brackets;
+
+use brackets::Brackets;
 
 /// The style used for the most specific block.
 const PRIMARY: Style = Style::new().bold();
@@ -19,6 +23,17 @@ pub struct Pretty<'a>(pub &'a Ipv6Output);
 
 impl fmt::Display for Pretty<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Draw the address and what each part of it means, with a blank line after it.
+        if let Some(subnet) = self.0.subnet() {
+            let brackets = Brackets {
+                expanded: self.0.expanded(),
+                subnet,
+            };
+            writeln!(f, "{brackets}")?;
+        } else {
+            writeln!(f, "  {}\n", address(self.0.expanded()))?;
+        }
+
         let blocks = self.0.blocks();
 
         // Build the tree of block labels.
@@ -64,24 +79,39 @@ impl fmt::Display for Pretty<'_> {
             writeln!(f, "  Unassigned")?;
         }
 
-        // The two units of metadata that always exist.
-        let mut metadata = vec![
-            ("Compressed", self.0.compressed(), ADDRESS),
-            ("Expanded", self.0.expanded(), ADDRESS),
-        ];
+        // The compressed form always exists.
+        let mut metadata = vec![("Compressed", address(self.0.compressed()))];
 
         // Add the zone if there is one.
         if let Some(zone) = self.0.zone() {
-            metadata.push(("Zone", zone, PLAIN));
+            metadata.push(("Zone", zone.to_string()));
+        }
+
+        // Add the site and network if the address can have a subnet.
+        if let Some(subnet) = self.0.subnet() {
+            if let Some((site, len)) = subnet.site() {
+                metadata.push(("Site", format!("{}/{len}", address(site))));
+            }
+
+            let network = address(subnet.network());
+            let assumed = if subnet.assumed() { " (assumed)" } else { "" };
+            metadata.push((
+                "Network",
+                format!("{network}/{}{assumed}", subnet.prefix_len()),
+            ));
+            metadata.push(("Addresses", format!("2^{}", subnet.addresses_log2())));
+
+            if let Some(count) = subnet.slash_64s_log2() {
+                metadata.push(("/64 subnets", format!("2^{count}")));
+            }
         }
 
         // Add scope and reachability if there's a primary block.
         if let Some(block) = self.0.primary() {
-            metadata.push(("Scope", scope_label(block.scope()), PLAIN));
+            metadata.push(("Scope", scope_label(block.scope()).to_string()));
             metadata.push((
                 "Globally reachable",
-                reachability_label(block.reachability()),
-                PLAIN,
+                reachability_label(block.reachability()).to_string(),
             ));
         }
 
@@ -94,15 +124,17 @@ impl fmt::Display for Pretty<'_> {
         // Print each unit of metadata.
         // Each one starts with its newline, which leaves a blank line after the tree and no
         // trailing newline.
-        for (label, value, style) in metadata {
-            write!(
-                f,
-                "\n  {MUTED}{label:label_width$}{MUTED:#}  {style}{value}{style:#}"
-            )?;
+        for (label, value) in metadata {
+            write!(f, "\n  {MUTED}{label:label_width$}{MUTED:#}  {value}")?;
         }
 
         Ok(())
     }
+}
+
+/// Returns an address in the address style.
+fn address(address: impl fmt::Display) -> String {
+    format!("{ADDRESS}{address}{ADDRESS:#}")
 }
 
 /// Returns the label for a scope.
@@ -132,7 +164,7 @@ fn tree_label(block: &Ipv6Block, depth: usize) -> String {
     }
 
     let indent = "    ".repeat(depth - 1);
-    format!("{indent}└── {}", block.name())
+    format!("{indent}╰── {}", block.name())
 }
 
 #[cfg(test)]
@@ -149,13 +181,20 @@ mod tests {
 
     #[test]
     fn pretty_draws_nested_blocks_as_a_tree() {
-        let expected = "  \
+        let expected = "           \
+           ╭──────────────────────────────╮
+  ╭────────┴────────╮                     │
+  2001:0000:0000:0000:0000:0000:0000:0001/64
+  ╰────────┬────────╯ ╰────────┬────────╯
+     subnet prefix       interface ID
+
   Global unicast                 2000::/3   RFC 4291
-  └── IETF protocol assignments  2001::/23  RFC 2928
-      └── Teredo                 2001::/32  RFC 4380
+  ╰── IETF protocol assignments  2001::/23  RFC 2928
+      ╰── Teredo                 2001::/32  RFC 4380
 
   Compressed          2001::1
-  Expanded            2001:0000:0000:0000:0000:0000:0000:0001
+  Network             2001::/64 (assumed)
+  Addresses           2^64
   Scope               global
   Globally reachable  N/A";
 
@@ -164,12 +203,19 @@ mod tests {
 
     #[test]
     fn pretty_shows_zone_when_given() {
-        let expected = "  \
+        let expected = "           \
+           ╭──────────────────────────────╮
+  ╭────────┴────────╮                     │
+  fe80:0000:0000:0000:0000:0000:0000:0001/64
+  ╰────────┬────────╯ ╰────────┬────────╯
+     subnet prefix       interface ID
+
   Link-local  fe80::/10  RFC 4291
 
   Compressed          fe80::1
-  Expanded            fe80:0000:0000:0000:0000:0000:0000:0001
   Zone                eth0
+  Network             fe80::/64
+  Addresses           2^64
   Scope               link-local
   Globally reachable  no";
 
@@ -178,13 +224,50 @@ mod tests {
 
     #[test]
     fn pretty_omits_scope_when_unassigned() {
-        let expected = "  \
+        let expected = "           \
+           ╭──────────────────────────────╮
+  ╭────────┴────────╮                     │
+  4000:0000:0000:0000:0000:0000:0000:0001/64
+  ╰────────┬────────╯ ╰────────┬────────╯
+     subnet prefix       interface ID
+
   Unassigned
 
   Compressed  4000::1
-  Expanded    4000:0000:0000:0000:0000:0000:0000:0001";
+  Network     4000::/64 (assumed)
+  Addresses   2^64";
 
         assert_eq!(pretty("4000::1"), expected);
+    }
+
+    #[test]
+    fn pretty_counts_64s_in_large_subnets() {
+        let expected = "\n  \
+  Network             2001:db8:1::/48
+  Addresses           2^80
+  /64 subnets         2^16
+";
+
+        assert!(pretty("2001:db8:1::1/48").contains(expected));
+        assert!(!pretty("2001:db8:1::1/64").contains("/64 subnets"));
+    }
+
+    #[test]
+    fn pretty_shows_site_when_given() {
+        let input: Ipv6Input = "2001:db8:1:2::1".parse().unwrap();
+        let input = input.with_site_prefix(45).unwrap();
+        let output = Pretty(&Ipv6Output::from(&input)).to_string();
+        let output = anstream::adapter::strip_str(&output).to_string();
+
+        assert!(output.contains("\n  Site                2001:db8::/45\n  Network "));
+        assert!(!pretty("2001:db8:1:2::1").contains("Site"));
+    }
+
+    #[test]
+    fn pretty_omits_network_without_a_subnet() {
+        let output = pretty("ff02::1");
+        assert!(output.starts_with("  ff02:0000:0000:0000:0000:0000:0000:0001\n\n"));
+        assert!(!output.contains("Network"));
     }
 
     #[test]

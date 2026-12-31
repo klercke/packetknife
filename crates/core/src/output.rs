@@ -1,6 +1,6 @@
 //! Processed IPv6 addresses to be handed to an output renderer.
 
-use crate::{Ipv6Block, Ipv6Input, Scope};
+use crate::{Ipv6Block, Ipv6Input, Ipv6Subnet, Scope};
 
 /// Represents an IPv6 address and the computed data about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +17,8 @@ pub struct Ipv6Output {
     blocks: Vec<&'static Ipv6Block>,
     /// Whether a zone was given for an address that should not have one.
     unexpected_zone: bool,
+    /// The subnet the address belongs to, if it has one.
+    subnet: Option<Ipv6Subnet>,
 }
 
 impl Ipv6Output {
@@ -63,6 +65,13 @@ impl Ipv6Output {
     pub const fn unexpected_zone(&self) -> bool {
         self.unexpected_zone
     }
+
+    /// Returns the subnet the address belongs to.
+    /// Multicast, loopback, and unspecified addresses have none.
+    #[must_use]
+    pub const fn subnet(&self) -> Option<&Ipv6Subnet> {
+        self.subnet.as_ref()
+    }
 }
 
 impl From<&Ipv6Input> for Ipv6Output {
@@ -83,6 +92,7 @@ impl From<&Ipv6Input> for Ipv6Output {
             prefix_len: input.prefix_len(),
             blocks,
             unexpected_zone,
+            subnet: Ipv6Subnet::new(input),
         }
     }
 }
