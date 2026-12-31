@@ -5,10 +5,10 @@ use std::net::Ipv6Addr;
 use crate::Ipv6Input;
 
 /// The prefix length to assume when none is given.
-const DEFAULT_PREFIX_LEN: u8 = 64;
+pub const DEFAULT_PREFIX_LEN: u8 = 64;
 
 /// The first bit of the interface ID in almost all unicast addresses (RFC 4291 section 2.5.1).
-const INTERFACE_ID_START: u8 = 64;
+pub const INTERFACE_ID_START: u8 = 64;
 
 /// What a field of an IPv6 address represents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,8 @@ pub struct Ipv6Subnet {
     prefix_len: u8,
     /// Whether the prefix length was assumed because none was given.
     assumed: bool,
+    /// The first address in the site and the length of its prefix, if the site is known.
+    site: Option<(Ipv6Addr, u8)>,
     /// The fields of the address, in order and without empty ones.
     fields: Vec<Ipv6Field>,
 }
@@ -100,6 +102,12 @@ impl Ipv6Subnet {
                 (Ipv6FieldKind::SubnetId, interface_start),
                 (Ipv6FieldKind::InterfaceId, 128),
             ]
+        } else if let Some(site) = input.site_prefix_len() {
+            &[
+                (Ipv6FieldKind::GlobalRoutingPrefix, site),
+                (Ipv6FieldKind::SubnetId, interface_start),
+                (Ipv6FieldKind::InterfaceId, 128),
+            ]
         } else {
             &[
                 (Ipv6FieldKind::SubnetPrefix, interface_start),
@@ -116,16 +124,13 @@ impl Ipv6Subnet {
             start = end;
         }
 
-        // Keep only the bits in the prefix.
-        // A /0 shifts out every bit, which `<<` does not allow.
-        let mask = u128::MAX
-            .checked_shl(u32::from(128 - prefix_len))
-            .unwrap_or(0);
-
         Some(Self {
-            network: Ipv6Addr::from_bits(address.to_bits() & mask),
+            network: network_of(address, prefix_len),
             prefix_len,
             assumed: input.prefix_len().is_none(),
+            site: input
+                .site_prefix_len()
+                .map(|len| (network_of(address, len), len)),
             fields,
         })
     }
@@ -146,6 +151,12 @@ impl Ipv6Subnet {
     #[must_use]
     pub const fn assumed(&self) -> bool {
         self.assumed
+    }
+
+    /// Returns the first address in the site and the length of its prefix, if the site is known.
+    #[must_use]
+    pub const fn site(&self) -> Option<(Ipv6Addr, u8)> {
+        self.site
     }
 
     /// Returns the number of addresses in the subnet, as a power of two.
@@ -170,6 +181,16 @@ impl Ipv6Subnet {
     pub fn fields(&self) -> &[Ipv6Field] {
         &self.fields
     }
+}
+
+/// Returns the first address that shares the first `prefix_len` bits of `address`.
+fn network_of(address: Ipv6Addr, prefix_len: u8) -> Ipv6Addr {
+    // Keep only the bits in the prefix.
+    // A /0 shifts out every bit, which `<<` does not allow.
+    let mask = u128::MAX
+        .checked_shl(u32::from(128 - prefix_len))
+        .unwrap_or(0);
+    Ipv6Addr::from_bits(address.to_bits() & mask)
 }
 
 #[cfg(test)]
@@ -226,6 +247,53 @@ mod tests {
                 .collect();
             assert_eq!(fields, expected, "{input}");
         }
+    }
+
+    #[test]
+    fn site_prefix_splits_off_a_subnet_id() {
+        use Ipv6FieldKind::{GlobalRoutingPrefix, InterfaceId, SubnetId};
+
+        let cases: [(u8, &str, &[Field]); 3] = [
+            (
+                48,
+                "2001:db8:1::",
+                &[
+                    (GlobalRoutingPrefix, 0, 48),
+                    (SubnetId, 48, 64),
+                    (InterfaceId, 64, 128),
+                ],
+            ),
+            (
+                45,
+                "2001:db8::",
+                &[
+                    (GlobalRoutingPrefix, 0, 45),
+                    (SubnetId, 45, 64),
+                    (InterfaceId, 64, 128),
+                ],
+            ),
+            // A site with a single /64 has no subnet ID.
+            (
+                64,
+                "2001:db8:1:2::",
+                &[(GlobalRoutingPrefix, 0, 64), (InterfaceId, 64, 128)],
+            ),
+        ];
+
+        for (site, network, expected) in cases {
+            let input: Ipv6Input = "2001:db8:1:2::1".parse().unwrap();
+            let subnet = Ipv6Subnet::new(&input.with_site_prefix(site).unwrap()).unwrap();
+            let fields: Vec<Field> = subnet
+                .fields()
+                .iter()
+                .map(|field| (field.kind(), field.start(), field.end()))
+                .collect();
+
+            assert_eq!(subnet.site(), Some((network.parse().unwrap(), site)));
+            assert_eq!(fields, expected, "/{site}");
+        }
+
+        assert_eq!(subnet("2001:db8:1:2::1").unwrap().site(), None);
     }
 
     #[test]

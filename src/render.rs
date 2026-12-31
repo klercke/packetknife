@@ -79,19 +79,20 @@ impl fmt::Display for Pretty<'_> {
             writeln!(f, "  Unassigned")?;
         }
 
-        // The two units of metadata that always exist.
-        let mut metadata = vec![
-            ("Compressed", address(self.0.compressed())),
-            ("Expanded", address(self.0.expanded())),
-        ];
+        // The compressed form always exists.
+        let mut metadata = vec![("Compressed", address(self.0.compressed()))];
 
         // Add the zone if there is one.
         if let Some(zone) = self.0.zone() {
             metadata.push(("Zone", zone.to_string()));
         }
 
-        // Add the network and its size if the address can have a subnet.
+        // Add the site and network if the address can have a subnet.
         if let Some(subnet) = self.0.subnet() {
+            if let Some((site, len)) = subnet.site() {
+                metadata.push(("Site", format!("{}/{len}", address(site))));
+            }
+
             let network = address(subnet.network());
             let assumed = if subnet.assumed() { " (assumed)" } else { "" };
             metadata.push((
@@ -180,10 +181,10 @@ mod tests {
 
     #[test]
     fn pretty_draws_nested_blocks_as_a_tree() {
-        let expected = "          \
-          /64
-  ╭────────┴────────╮
-  2001:0000:0000:0000:0000:0000:0000:0001
+        let expected = "           \
+           ╭──────────────────────────────╮
+  ╭────────┴────────╮                     │
+  2001:0000:0000:0000:0000:0000:0000:0001/64
   ╰────────┬────────╯ ╰────────┬────────╯
      subnet prefix       interface ID
 
@@ -192,7 +193,6 @@ mod tests {
       ╰── Teredo                 2001::/32  RFC 4380
 
   Compressed          2001::1
-  Expanded            2001:0000:0000:0000:0000:0000:0000:0001
   Network             2001::/64 (assumed)
   Addresses           2^64
   Scope               global
@@ -203,17 +203,16 @@ mod tests {
 
     #[test]
     fn pretty_shows_zone_when_given() {
-        let expected = "          \
-          /64
-  ╭────────┴────────╮
-  fe80:0000:0000:0000:0000:0000:0000:0001
+        let expected = "           \
+           ╭──────────────────────────────╮
+  ╭────────┴────────╮                     │
+  fe80:0000:0000:0000:0000:0000:0000:0001/64
   ╰────────┬────────╯ ╰────────┬────────╯
      subnet prefix       interface ID
 
   Link-local  fe80::/10  RFC 4291
 
   Compressed          fe80::1
-  Expanded            fe80:0000:0000:0000:0000:0000:0000:0001
   Zone                eth0
   Network             fe80::/64
   Addresses           2^64
@@ -225,17 +224,16 @@ mod tests {
 
     #[test]
     fn pretty_omits_scope_when_unassigned() {
-        let expected = "          \
-          /64
-  ╭────────┴────────╮
-  4000:0000:0000:0000:0000:0000:0000:0001
+        let expected = "           \
+           ╭──────────────────────────────╮
+  ╭────────┴────────╮                     │
+  4000:0000:0000:0000:0000:0000:0000:0001/64
   ╰────────┬────────╯ ╰────────┬────────╯
      subnet prefix       interface ID
 
   Unassigned
 
   Compressed  4000::1
-  Expanded    4000:0000:0000:0000:0000:0000:0000:0001
   Network     4000::/64 (assumed)
   Addresses   2^64";
 
@@ -252,6 +250,17 @@ mod tests {
 
         assert!(pretty("2001:db8:1::1/48").contains(expected));
         assert!(!pretty("2001:db8:1::1/64").contains("/64 subnets"));
+    }
+
+    #[test]
+    fn pretty_shows_site_when_given() {
+        let input: Ipv6Input = "2001:db8:1:2::1".parse().unwrap();
+        let input = input.with_site_prefix(45).unwrap();
+        let output = Pretty(&Ipv6Output::from(&input)).to_string();
+        let output = anstream::adapter::strip_str(&output).to_string();
+
+        assert!(output.contains("\n  Site                2001:db8::/45\n  Network "));
+        assert!(!pretty("2001:db8:1:2::1").contains("Site"));
     }
 
     #[test]

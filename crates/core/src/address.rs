@@ -2,6 +2,8 @@
 
 use std::{error, fmt, net::Ipv6Addr, str::FromStr};
 
+use crate::subnet::{DEFAULT_PREFIX_LEN, INTERFACE_ID_START};
+
 /// An error returned when parsing an IPv6 address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ipv6ParseError {
@@ -46,6 +48,37 @@ impl fmt::Display for Ipv6ParseError {
 
 impl error::Error for Ipv6ParseError {}
 
+/// An error returned when a site prefix does not suit the address it was given for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SitePrefixError {
+    /// The address is not a global unicast address.
+    NotGlobalUnicast,
+    /// The site prefix is longer than the subnet prefix.
+    TooLong {
+        /// The length of the given site prefix.
+        site: u8,
+        /// The length of the subnet prefix.
+        subnet: u8,
+    },
+}
+
+impl fmt::Display for SitePrefixError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotGlobalUnicast => write!(
+                f,
+                "a site prefix can only be given for a global unicast address (2000::/3)"
+            ),
+            Self::TooLong { site, subnet } => write!(
+                f,
+                "the site prefix /{site} is longer than the subnet prefix /{subnet}"
+            ),
+        }
+    }
+}
+
+impl error::Error for SitePrefixError {}
+
 /// Represents an IPv6 address, optionally in a given subnet or interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ipv6Input {
@@ -55,9 +88,38 @@ pub struct Ipv6Input {
     zone: Option<String>,
     /// The length of the prefix portion of the address.
     prefix_len: Option<u8>,
+    /// The length of the prefix that is shared by the whole site.
+    site_prefix_len: Option<u8>,
 }
 
 impl Ipv6Input {
+    /// Sets the length of the prefix that is shared by the whole site.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the address is not global unicast, or if the site prefix is longer than
+    /// the subnet prefix.
+    pub fn with_site_prefix(self, site: u8) -> Result<Self, SitePrefixError> {
+        // All global unicast addresses that IANA assigns are in 2000::/3.
+        if self.address.to_bits() >> 125 != 1 {
+            return Err(SitePrefixError::NotGlobalUnicast);
+        }
+
+        // The subnet ID ends where the interface ID starts, even if the prefix is longer than that.
+        let subnet = self
+            .prefix_len
+            .unwrap_or(DEFAULT_PREFIX_LEN)
+            .min(INTERFACE_ID_START);
+        if site > subnet {
+            return Err(SitePrefixError::TooLong { site, subnet });
+        }
+
+        Ok(Self {
+            site_prefix_len: Some(site),
+            ..self
+        })
+    }
+
     /// Returns `self`'s internal `Ipv6Addr`.
     #[must_use]
     pub const fn address(&self) -> Ipv6Addr {
@@ -68,6 +130,12 @@ impl Ipv6Input {
     #[must_use]
     pub const fn prefix_len(&self) -> Option<u8> {
         self.prefix_len
+    }
+
+    /// Returns the length of the prefix that is shared by the whole site, if any.
+    #[must_use]
+    pub const fn site_prefix_len(&self) -> Option<u8> {
+        self.site_prefix_len
     }
 
     /// Returns `self`'s zone, if any.
@@ -90,6 +158,22 @@ impl Ipv6Input {
             .map(|segment| format!("{segment:04x}"))
             .join(":")
     }
+}
+
+/// Parses a prefix length, without its `/`.
+///
+/// # Errors
+///
+/// Returns an error if `s` is empty, or is not an integer from 0-128 (inclusive).
+pub fn parse_prefix_len(s: &str) -> Result<u8, Ipv6ParseError> {
+    if s.is_empty() {
+        return Err(Ipv6ParseError::EmptyPrefixLength);
+    }
+
+    s.parse::<u8>()
+        .ok()
+        .filter(|&n| n <= 128 && !s.starts_with('+'))
+        .ok_or_else(|| Ipv6ParseError::InvalidPrefixLength(s.to_string()))
 }
 
 impl FromStr for Ipv6Input {
@@ -127,24 +211,13 @@ impl FromStr for Ipv6Input {
         };
 
         // Validate the prefix length.
-        let prefix_len = match prefix_len_in {
-            Some("") => return Err(Ipv6ParseError::EmptyPrefixLength),
-            Some(p) => {
-                let prefix_len = p
-                    .parse::<u8>()
-                    .ok()
-                    .filter(|&n| n <= 128 && !p.starts_with('+'))
-                    .ok_or_else(|| Ipv6ParseError::InvalidPrefixLength(p.to_string()))?;
-
-                Some(prefix_len)
-            }
-            None => None,
-        };
+        let prefix_len = prefix_len_in.map(parse_prefix_len).transpose()?;
 
         Ok(Self {
             address,
             zone,
             prefix_len,
+            site_prefix_len: None,
         })
     }
 }
@@ -200,6 +273,7 @@ mod tests {
                 address: address.parse().unwrap(),
                 zone: zone.map(str::to_string),
                 prefix_len,
+                site_prefix_len: None,
             };
             assert_eq!(input.parse(), Ok(expected), "{input}");
         }
@@ -244,6 +318,35 @@ mod tests {
 
         for (input, expected) in cases {
             assert_eq!(input.parse::<Ipv6Input>(), Err(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn validates_site_prefix() {
+        let too_long = |site, subnet| Err(SitePrefixError::TooLong { site, subnet });
+        let cases = [
+            ("2001:db8::1/64", 48, Ok(Some(48))),
+            ("2001:db8::1/48", 48, Ok(Some(48))),
+            ("2001:db8::1", 64, Ok(Some(64))),
+            ("2001:db8::1/127", 64, Ok(Some(64))),
+            ("2001:db8::1/56", 60, too_long(60, 56)),
+            // A missing length is assumed to be a /64.
+            ("2001:db8::1", 65, too_long(65, 64)),
+            // The interface ID cannot be part of the site prefix.
+            ("2001:db8::1/127", 65, too_long(65, 64)),
+            ("fd00::1/64", 48, Err(SitePrefixError::NotGlobalUnicast)),
+            ("fe80::1/64", 48, Err(SitePrefixError::NotGlobalUnicast)),
+            ("ff02::1", 48, Err(SitePrefixError::NotGlobalUnicast)),
+            ("::1", 48, Err(SitePrefixError::NotGlobalUnicast)),
+        ];
+
+        for (input, site, expected) in cases {
+            let result = input
+                .parse::<Ipv6Input>()
+                .unwrap()
+                .with_site_prefix(site)
+                .map(|input| input.site_prefix_len());
+            assert_eq!(result, expected, "{input} with /{site}");
         }
     }
 

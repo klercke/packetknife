@@ -10,7 +10,7 @@ use super::PLAIN;
 /// A row of characters, each with its own style.
 type Row = Vec<(char, Style)>;
 
-/// Renders an expanded address with its prefix marked above it and its fields labeled below it.
+/// Renders an expanded address and its prefix length, with brackets for its prefix and fields.
 pub struct Brackets<'a> {
     /// The address in its fully-expanded form.
     pub expanded: &'a str,
@@ -28,22 +28,26 @@ impl fmt::Display for Brackets<'_> {
             .map(Span::new)
             .collect();
 
-        // A /0 has no bits in its prefix, so there is nothing to mark.
-        if let Some(last_bit) = self.subnet.prefix_len().checked_sub(1) {
-            for row in prefix_rows(last_bit) {
-                write_row(f, &row)?;
-            }
-        }
-
-        let address: Row = self
+        let mut address: Row = self
             .expanded
             .chars()
             .enumerate()
             .map(|(column, c)| (c, style_at(&spans, column)))
             .collect();
+        let address_len = address.len();
+        let prefix_len = format!("/{}", self.subnet.prefix_len());
+        put(&mut address, address_len, &prefix_len, PLAIN);
+
+        // A /0 has no bits in its prefix, so there is nothing to mark.
+        if let Some(last_bit) = self.subnet.prefix_len().checked_sub(1) {
+            let target = address_len + prefix_len.len() / 2;
+            for row in prefix_rows(last_bit, target) {
+                write_row(f, &row)?;
+            }
+        }
         write_row(f, &address)?;
 
-        let brackets: Row = (0..address.len())
+        let brackets: Row = (0..address_len)
             .map(|column| (bracket_at(&spans, column), style_at(&spans, column)))
             .collect();
         write_row(f, &brackets)?;
@@ -141,13 +145,19 @@ fn bracket_at(spans: &[Span], column: usize) -> char {
     }
 }
 
-/// Draws a bracket over the digits up to the one that holds `last_bit`, with the length above it.
+/// Draws a bracket over the digits up to the one that holds `last_bit`, with a line from it to the
+/// prefix length at the column `target`.
 /// The prefix can end partway through a digit, so the length is what gives the exact boundary.
-fn prefix_rows(last_bit: u8) -> [Row; 2] {
+fn prefix_rows(last_bit: u8, target: usize) -> [Row; 2] {
     let last = column_of(last_bit);
     let stem = usize::midpoint(0, last);
 
-    let bracket = (0..=last)
+    let mut line = Row::new();
+    put(&mut line, stem, "╭", PLAIN);
+    put(&mut line, stem + 1, &"─".repeat(target - stem - 1), PLAIN);
+    put(&mut line, target, "╮", PLAIN);
+
+    let mut bracket: Row = (0..=last)
         .map(|column| {
             let c = match (column == 0, column == last, column == stem) {
                 (true, true, _) => '│',
@@ -160,17 +170,9 @@ fn prefix_rows(last_bit: u8) -> [Row; 2] {
             (c, PLAIN)
         })
         .collect();
+    put(&mut bracket, target, "│", PLAIN);
 
-    let label = format!("/{}", last_bit + 1);
-    let mut labels = Row::new();
-    put(
-        &mut labels,
-        stem.saturating_sub(label.len() / 2),
-        &label,
-        PLAIN,
-    );
-
-    [labels, bracket]
+    [line, bracket]
 }
 
 /// Lays out the labels, moving any that do not fit onto lower rows.
@@ -251,10 +253,10 @@ mod tests {
 
     #[test]
     fn labels_each_field() {
-        let expected = "          \
-          /64
-  ╭────────┴────────╮
-  fd22:6892:1a2d:1234:0000:0000:0000:0100
+        let expected = "           \
+           ╭──────────────────────────────╮
+  ╭────────┴────────╮                     │
+  fd22:6892:1a2d:1234:0000:0000:0000:0100/64
   ├╯╰────┬─────╯ ╰┬─╯ ╰────────┬────────╯
   │ global ID subnet ID  interface ID
   ULA prefix
@@ -265,10 +267,10 @@ mod tests {
 
     #[test]
     fn prefix_length_does_not_move_fields() {
-        let expected = "       \
-       /48
-  ╭─────┴──────╮
-  fd22:6892:1a2d:1234:0000:0000:0000:0100
+        let expected = "        \
+        ╭─────────────────────────────────╮
+  ╭─────┴──────╮                          │
+  fd22:6892:1a2d:1234:0000:0000:0000:0100/48
   ├╯╰────┬─────╯ ╰┬─╯ ╰────────┬────────╯
   │ global ID subnet ID  interface ID
   ULA prefix
@@ -279,10 +281,10 @@ mod tests {
 
     #[test]
     fn rounds_prefix_up_to_a_whole_digit() {
-        let expected = "          \
-          /61
-  ╭────────┴────────╮
-  fd22:6892:1a2d:1234:0000:0000:0000:0100
+        let expected = "           \
+           ╭──────────────────────────────╮
+  ╭────────┴────────╮                     │
+  fd22:6892:1a2d:1234:0000:0000:0000:0100/61
   ├╯╰────┬─────╯ ╰┬─╯ ╰────────┬────────╯
   │ global ID subnet ID  interface ID
   ULA prefix
@@ -293,10 +295,10 @@ mod tests {
 
     #[test]
     fn joins_fields_that_share_a_digit() {
-        let expected = "               \
-               /93
-  ╭─────────────┴─────────────╮
-  0064:ff9b:0000:0000:0000:0000:0000:0001
+        let expected = "                \
+                ╭─────────────────────────╮
+  ╭─────────────┴─────────────╮           │
+  0064:ff9b:0000:0000:0000:0000:0000:0001/93
   ╰─────────────┬─────────────┴────┬────╯
           subnet prefix      interface ID
 ";
@@ -307,9 +309,9 @@ mod tests {
     #[test]
     fn stacks_labels_that_do_not_fit() {
         let expected = "  \
-  /4
-  │
-  0064:ff9b:0000:0000:0000:0000:0000:0001
+  ╭───────────────────────────────────────╮
+  │                                       │
+  0064:ff9b:0000:0000:0000:0000:0000:0001/4
   │╰─────────────────┬──────────────────╯
   │            interface ID
   subnet prefix
