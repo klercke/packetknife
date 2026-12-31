@@ -29,11 +29,19 @@ fn ip_prints_plain_text_when_piped() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "  \
+        "          \
+          /64
+  ╭────────┴────────╮
+  fe80:0000:0000:0000:0000:0000:0000:0001
+  ╰────────┬────────╯ ╰────────┬────────╯
+     subnet prefix       interface ID
+
   Link-local  fe80::/10  RFC 4291
 
   Compressed          fe80::1
   Expanded            fe80:0000:0000:0000:0000:0000:0000:0001
+  Network             fe80::/64 (assumed)
+  Addresses           2^64
   Scope               link-local
   Globally reachable  no
 "
